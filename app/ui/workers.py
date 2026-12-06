@@ -125,7 +125,7 @@ class LLMAnalyzeWorker(QThread):
 
     def run(self) -> None:
         try:
-            analyzer = LocalLLMAnalyzer(self.engine, batch_size=6)
+            analyzer = LocalLLMAnalyzer(self.engine, batch_size=2)
             count = analyzer.analyze_items(
                 self.items,
                 progress_cb=lambda msg, cur, tot: self.progress.emit(msg, cur, tot),

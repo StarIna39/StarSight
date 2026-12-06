@@ -14,6 +14,27 @@ from app.llm_engine import LocalLLMEngine
 from app.models import AnalysisSource, RiskLevel, ScanItem, format_size
 from app.rules import is_hard_protected, normalize_win_path
 
+SYSTEM_PROMPT_EN = """You are a conservative Windows storage analyst.
+Given folder/file metadata (path, size, file_count, exe_count, dll_count, top_extensions, sample_files), briefly explain what each item is and give a safe recommendation.
+
+Rules:
+1. Be conservative. Any custom workspace, project, personal media, AI model, or installed software directory MUST use risk_level "caution", NEVER "App Cache".
+2. Only use risk_level "recommended" when the path/files clearly indicate cache, temp, logs, or old installers.
+3. Never suggest moving to D: drive if the path is already on D: or another non-C drive.
+
+Output strictly a JSON array (no extra text), one object per input item in the same order:
+[
+  {
+    "index": 0,
+    "category": "Short English category (e.g. Installed Program, App Cache, Personal Workspace, Media Assets, Dev Environment, Unknown Folder)",
+    "risk_level": "recommended or caution or protected",
+    "reason": "1-2 concise sentences explaining what this is and the impact of deleting it",
+    "suggested_action": "Concrete advice (Keep / Review manually / Uninstall via Settings / Clean cache)",
+    "confidence": 0.7
+  }
+]
+"""
+
 SYSTEM_PROMPT = """你是一位严谨、保守的 Windows 磁盘目录用途解释顾问。
 你的任务是根据用户提供的文件夹/大文件元数据（路径、大小、文件数量、可执行程序数、主要后缀名、抽样文件名、最后修改时间），用简明大白话说明它是什么用途，并给出保守建议。
 
@@ -249,7 +270,7 @@ class LocalLLMAnalyzer:
     def __init__(
         self,
         engine: LocalLLMEngine,
-        batch_size: int = 6,
+        batch_size: int = 2,
         cache_file: Optional[Path] = None,
     ):
         self.engine = engine
@@ -349,6 +370,71 @@ class LocalLLMAnalyzer:
         item.source = AnalysisSource.LLM
         item.locked_protected = False  # 最终决定权始终归用户
 
+    def _query_batch(
+        self,
+        client: httpx.Client,
+        url: str,
+        batch: List[ScanItem],
+        lang: str,
+    ) -> Optional[list]:
+        payload_list = [_item_to_prompt_payload(i, item) for i, item in enumerate(batch)]
+        if lang == "en":
+            sys_prompt = SYSTEM_PROMPT_EN
+            user_msg = (
+                "Analyze the following Windows storage items and return ONLY a valid JSON array:\n"
+                + json.dumps(payload_list, ensure_ascii=False, indent=2)
+            )
+        else:
+            sys_prompt = SYSTEM_PROMPT
+            user_msg = (
+                "请分析以下磁盘占用项目，并返回严格符合格式要求的 JSON 数组：\n"
+                + json.dumps(payload_list, ensure_ascii=False, indent=2)
+            )
+
+        resp = client.post(
+            url,
+            json={
+                "model": "local-model",
+                "temperature": 0.0,
+                "top_p": 1.0,
+                "seed": 42,
+                "max_tokens": 1536,
+                "messages": [
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_msg},
+                ],
+            },
+        )
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"]
+        return _extract_json_array(content)
+
+    def _match_results_to_batch(self, batch: List[ScanItem], results: list) -> Dict[int, dict]:
+        """兼容 0-based index、1-based index 或缺失 index 的位置顺序匹配."""
+        matched: Dict[int, dict] = {}
+        dicts = [r for r in results if isinstance(r, dict)]
+        if not dicts:
+            return matched
+
+        # 先尝试按 0-based index 精确匹配
+        for r in dicts:
+            if "index" in r:
+                try:
+                    idx = int(r["index"])
+                    if 0 <= idx < len(batch) and idx not in matched:
+                        matched[idx] = r
+                except Exception:
+                    pass
+
+        # 若数量对不上，回退按顺序逐一对齐（兼容 1-based 或无 index 输出）
+        if len(matched) < len(batch) and len(dicts) == len(batch):
+            matched = {i: dicts[i] for i in range(len(batch))}
+        elif len(matched) < len(batch):
+            for i in range(len(batch)):
+                if i not in matched and i < len(dicts):
+                    matched[i] = dicts[i]
+        return matched
+
     def analyze_items(
         self,
         items: List[ScanItem],
@@ -358,17 +444,20 @@ class LocalLLMAnalyzer:
     ) -> int:
         """
         对尚未分类（source == PENDING）的项调用本地大模型分析。
-        优先命中本地缓存，未命中的按固定顺序确定性（temperature=0, seed=42）推理。
+        优先命中本地缓存，未命中的按固定顺序确定性（temperature=0, seed=42）推理；
+        若批次解析失败或漏项，自动逐条重试，避免静默留成未分类。
         """
         pending_all = [it for it in items if it.source == AnalysisSource.PENDING]
         if not pending_all:
             return 0
 
+        lang = get_language()
+
         # 先从本地缓存恢复已分析过的路径，保证 100% 一致性
         to_query: List[ScanItem] = []
         cached_hits = 0
         for item in pending_all:
-            cached = self.cache.get(item.path)
+            cached = self.cache.get(item.path, lang=lang)
             if cached:
                 self._apply_llm_result(item, cached)
                 cached_hits += 1
@@ -380,14 +469,14 @@ class LocalLLMAnalyzer:
 
         if not to_query:
             if progress_cb:
-                progress_cb(
-                    f"本地 AI 分类完成（全部 {cached_hits} 项命中一致性缓存）。",
-                    len(pending_all),
-                    len(pending_all),
+                msg = (
+                    f"本地 AI 分类完成（全部 {cached_hits} 项命中一致性缓存）。"
+                    if lang == "zh"
+                    else f"Local AI classification complete ({cached_hits} cached items)."
                 )
+                progress_cb(msg, len(pending_all), len(pending_all))
             return cached_hits
 
-        # 按路径固定排序，保证每次分批组合完全一致
         to_query.sort(key=lambda x: normalize_win_path(x.path))
 
         ok, msg = self.engine.start(
@@ -408,78 +497,52 @@ class LocalLLMAnalyzer:
                 if progress_cb:
                     msg = (
                         f"本地 AI 正在分析第 {start + 1}~{start + len(batch)} / {len(to_query)} 项..."
-                        if get_language() == "zh"
+                        if lang == "zh"
                         else f"Local AI analyzing items {start + 1}–{start + len(batch)} / {len(to_query)}..."
                     )
                     progress_cb(msg, start, len(to_query))
 
-                payload_list = [
-                    _item_to_prompt_payload(i, item) for i, item in enumerate(batch)
-                ]
-                lang = get_language()
-                lang_note = (
-                    "\nIMPORTANT: Write category, reason, and suggested_action in concise English."
-                    if lang == "en"
-                    else ""
-                )
-                user_msg = (
-                    "请分析以下磁盘占用项目，并返回严格符合格式要求的 JSON 数组："
-                    + lang_note
-                    + "\n"
-                    + json.dumps(payload_list, ensure_ascii=False, indent=2)
-                )
-
+                by_index: Dict[int, dict] = {}
                 try:
-                    resp = client.post(
-                        url,
-                        json={
-                            "model": "local-model",
-                            "temperature": 0.0,
-                            "top_p": 1.0,
-                            "seed": 42,
-                            "max_tokens": 2048,
-                            "messages": [
-                                {"role": "system", "content": SYSTEM_PROMPT},
-                                {"role": "user", "content": user_msg},
-                            ],
-                        },
-                    )
-                    resp.raise_for_status()
-                    content = resp.json()["choices"][0]["message"]["content"]
-                    results = _extract_json_array(content)
-                except Exception as exc:
-                    for item in batch:
-                        item.category = "AI 分析失败"
-                        item.risk_level = RiskLevel.CAUTION
-                        item.reason = f"本地模型调用出错：{exc}"
-                        item.suggested_action = "请人工查看该目录内容。"
-                        item.locked_protected = False
-                    continue
+                    results = self._query_batch(client, url, batch, lang)
+                    if results:
+                        by_index = self._match_results_to_batch(batch, results)
+                except Exception:
+                    by_index = {}
 
-                if not results:
-                    for item in batch:
-                        item.category = "需人工确认"
-                        item.risk_level = RiskLevel.CAUTION
-                        item.reason = "本地模型返回格式无法解析，已自动降级为谨慎确认。"
-                        item.suggested_action = "建议打开文件夹人工确认。"
-                        item.locked_protected = False
-                    continue
-
-                by_index = {}
-                for r in results:
-                    if isinstance(r, dict) and "index" in r:
-                        try:
-                            by_index[int(r["index"])] = r
-                        except Exception:
-                            pass
-
+                # 对批次中漏掉或解析失败的项，逐条单发重试（1.5B 单条成功率接近 100%）
                 for i, item in enumerate(batch):
+                    if cancel_check and cancel_check():
+                        break
                     r = by_index.get(i)
+                    if not r and len(batch) > 1:
+                        try:
+                            single_res = self._query_batch(client, url, [item], lang)
+                            if single_res and isinstance(single_res[0], dict):
+                                r = single_res[0]
+                        except Exception:
+                            r = None
+
                     if not r:
+                        item.category = "自定义/未知目录" if lang == "zh" else "Unknown Folder"
+                        item.risk_level = RiskLevel.CAUTION
+                        item.reason = (
+                            "本地模型未能确定该目录用途，已保守归类为谨慎确认。"
+                            if lang == "zh"
+                            else "Local model could not reliably identify this folder; marked Caution for safety."
+                        )
+                        item.suggested_action = (
+                            "请展开右侧目录树人工确认后再决定。"
+                            if lang == "zh"
+                            else "Inspect its contents in the hierarchy tree before deciding."
+                        )
+                        item.source = AnalysisSource.LLM
+                        item.locked_protected = False
                         continue
+
                     self._apply_llm_result(item, r)
                     if item.source == AnalysisSource.LLM:
-                        self.cache.set(item.path, item)
+                        self.cache.set(item.path, item, lang=lang)
                         cache_dirty = True
                     analyzed_count += 1
 
@@ -492,7 +555,7 @@ class LocalLLMAnalyzer:
         if progress_cb:
             msg = (
                 f"本地 AI 分析完成，共智能评估 {analyzed_count} 项。"
-                if get_language() == "zh"
+                if lang == "zh"
                 else f"Local AI analysis complete ({analyzed_count} items evaluated)."
             )
             progress_cb(msg, len(to_query), len(to_query))
