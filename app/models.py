@@ -45,7 +45,7 @@ class ScanItem:
     exe_samples: List[str] = field(default_factory=list)
 
     # 分析结果字段
-    category: str = "未分类"
+    category: str = ""
     risk_level: RiskLevel = RiskLevel.CAUTION
     reason: str = ""
     suggested_action: str = ""

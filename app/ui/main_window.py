@@ -248,7 +248,7 @@ class MainWindow(QMainWindow):
         self.min_mb_spin = QSpinBox()
         self.min_mb_spin.setRange(1, 10240)
         self.min_mb_spin.setValue(50)
-        self.min_mb_spin.setFixedWidth(82)
+        self.min_mb_spin.setFixedWidth(96)
         top_bar.addWidget(self.min_mb_spin)
 
         top_bar.addStretch()
@@ -655,7 +655,7 @@ class MainWindow(QMainWindow):
     # ---------- 扫描 + 同步自动 AI 分类 ----------
 
     def _choose_custom_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "选择要扫描的文件夹")
+        folder = QFileDialog.getExistingDirectory(self, t("choose_folder"))
         if folder:
             idx = self.drive_combo.findText(folder)
             if idx == -1:
@@ -666,12 +666,12 @@ class MainWindow(QMainWindow):
     def _start_scan(self) -> None:
         target = self.drive_combo.currentText().strip()
         if not target or not os.path.exists(target):
-            QMessageBox.warning(self, "路径无效", f"目录不存在：{target}")
+            QMessageBox.warning(self, t("msg_invalid_path_title"), t("msg_invalid_path_body", target=target))
             return
 
         self.checked_paths.clear()
         self.admin_banner.setVisible(False)
-        self._set_busy(True, f"正在扫描 {target} ...")
+        self._set_busy(True, t("status_scanning", target=target))
 
         self._scan_worker = ScanWorker(
             root_path=target,
@@ -692,14 +692,20 @@ class MainWindow(QMainWindow):
 
     def _on_scan_finished(self, summary: ScanSummary) -> None:
         self.current_summary = summary
-        mode_tag = "管理员深度扫描" if summary.is_admin_scan else "普通权限"
+        mode_tag = t("mode_admin") if summary.is_admin_scan else t("mode_standard")
         self.summary_label.setText(
-            f"{mode_tag} · {summary.elapsed_seconds:.1f}s · {summary.total_files_scanned:,} 文件 · Top {len(summary.items)} 大项"
+            t(
+                "summary_done",
+                mode=mode_tag,
+                elapsed=summary.elapsed_seconds,
+                files=summary.total_files_scanned,
+                items=len(summary.items),
+            )
         )
 
         if not summary.is_admin_scan and summary.access_denied_paths:
             self.admin_banner_label.setText(
-                f"检测到 {len(summary.access_denied_paths)} 个系统受保护目录因权限不足跳过。可授权一次只读管理员深度扫描查看完整占用。"
+                t("admin_banner_msg", count=len(summary.access_denied_paths))
             )
             self.admin_banner.setVisible(True)
         else:
@@ -709,7 +715,6 @@ class MainWindow(QMainWindow):
         self.clear_select_btn.setEnabled(len(summary.items) > 0)
         self._populate_table()
 
-        # 扫描完成后，自动无缝衔接本地大模型对未分类项进行智能分类
         pending = [it for it in summary.items if it.source == AnalysisSource.PENDING]
         if pending:
             ok, _ = self.llm_engine.check_ready()
@@ -719,15 +724,15 @@ class MainWindow(QMainWindow):
             else:
                 self._set_busy(
                     False,
-                    f"扫描完成（{len(pending)} 项因未配置本地模型暂为未分类，可在右上角「模型设置」中配置）。",
+                    t("status_scan_no_model", pending=len(pending)),
                 )
                 return
 
-        self._set_busy(False, "智能扫描与分类已全部完成，请查看下方建议并自主勾选。")
+        self._set_busy(False, t("status_scan_all_done"))
 
     def _start_llm_auto_classification(self, pending: List[ScanItem]) -> None:
         """在扫描流程中自动同步调用本地大模型分类，分批实时刷新界面."""
-        self._set_busy(True, f"正在调用本地大模型智能分类 {len(pending)} 个目录...")
+        self._set_busy(True, t("status_ai_running", count=len(pending)))
         self._llm_worker = LLMAnalyzeWorker(self.llm_engine, self.current_summary.items)
         self._llm_worker.progress.connect(self._on_scan_progress)
         self._llm_worker.batch_updated.connect(self._on_llm_batch_updated)
@@ -744,7 +749,7 @@ class MainWindow(QMainWindow):
             self._on_row_selected(cur_row, 0, -1, -1)
 
     def _on_llm_finished(self, count: int) -> None:
-        self._set_busy(False, f"智能扫描与本地 AI 分类已全部完成（共评估 {count} 个未知目录），请自主决定清理项。")
+        self._set_busy(False, t("status_ai_done", count=count))
         self._populate_table()
 
     def _request_elevated_scan(self) -> None:
@@ -752,10 +757,10 @@ class MainWindow(QMainWindow):
             return
         dlg = AdminConsentDialog(self.current_summary.access_denied_paths, self)
         if dlg.exec() != AdminConsentDialog.Accepted:
-            self.status_label.setText("已取消管理员授权，继续保持普通权限。")
+            self.status_label.setText(t("status_elevate_cancel"))
             return
 
-        self._set_busy(True, "正在等待 Windows UAC 管理员授权并执行只读深度扫描...")
+        self._set_busy(True, t("status_elevate_wait"))
         self._elevated_worker = ElevatedScanWorker(
             main_script=self.main_script,
             root_path=self.current_summary.root_path,
@@ -774,8 +779,8 @@ class MainWindow(QMainWindow):
             self.status_label.setText(t("status_settings_saved"))
 
     def _on_task_failed(self, err: str) -> None:
-        self._set_busy(False, f"操作未完成：{err}")
-        QMessageBox.warning(self, "提示", err)
+        self._set_busy(False, err)
+        QMessageBox.warning(self, t("msg_notice"), err)
 
     # ---------- 表格与详情展示 ----------
 
@@ -838,12 +843,16 @@ class MainWindow(QMainWindow):
             size_item.setForeground(QColor("#0B0B0C"))
             self.table.setItem(row, 2, size_item)
 
-            # 3: 类别
-            cat_text = t("analyzing_short") if item.source == AnalysisSource.PENDING else item.category
+            # 3: 类别（未配置模型时显示 Unclassified / 未分类，避免误导为一直在分析）
+            model_ready, _ = self.llm_engine.check_ready()
+            if item.source == AnalysisSource.PENDING:
+                cat_text = t("analyzing_short") if model_ready else t("unclassified_short")
+                cat_color = QColor("#B46916") if model_ready else QColor("#8C8C88")
+            else:
+                cat_text = item.category
+                cat_color = QColor("#52525B")
             cat_item = QTableWidgetItem(cat_text)
-            cat_item.setForeground(
-                QColor("#B46916") if item.source == AnalysisSource.PENDING else QColor("#52525B")
-            )
+            cat_item.setForeground(cat_color)
             self.table.setItem(row, 3, cat_item)
 
             # 4: 建议等级
@@ -912,8 +921,20 @@ class MainWindow(QMainWindow):
         samples_str = ", ".join(item.sample_names[:6]) or t("detail_none")
         risk_color = RISK_COLORS[item.risk_level]
 
-        reason_html = item.reason if item.reason else t("detail_pending_reason")
-        action_html = item.suggested_action if item.suggested_action else t("detail_pending_action")
+        model_ready, _ = self.llm_engine.check_ready()
+        if item.reason:
+            reason_html = item.reason
+        elif not model_ready and item.source == AnalysisSource.PENDING:
+            reason_html = t("no_model_reason")
+        else:
+            reason_html = t("detail_pending_reason")
+
+        if item.suggested_action:
+            action_html = item.suggested_action
+        elif not model_ready and item.source == AnalysisSource.PENDING:
+            action_html = t("no_model_action")
+        else:
+            action_html = t("detail_pending_action")
         badge_html = (
             f'<span style="font-family: Consolas, monospace; font-size:10px; font-weight:700; '
             f'color:#FFFFFF; background:#C8700A; padding:2px 6px; margin-left:8px;">{t("subitem_badge")}</span>'
@@ -935,7 +956,7 @@ class MainWindow(QMainWindow):
                 </tr>
                 <tr>
                     <td style="color: #787873; font-family: Consolas, monospace; font-size: 10px;">{t("detail_category")}</td>
-                    <td style="color: #0B0B0C; font-weight: 600;">{item.category}</td>
+                    <td style="color: #0B0B0C; font-weight: 600;">{item.category or t("unclassified_short")}</td>
                     <td style="color: #787873; font-family: Consolas, monospace; font-size: 10px;">{t("detail_status")}</td>
                     <td style="color: {risk_color}; font-weight: 700;">{risk_label(item.risk_level)}</td>
                 </tr>
@@ -965,7 +986,7 @@ class MainWindow(QMainWindow):
         self._current_tree_root_path = item.path
 
         if not item.is_dir:
-            self.tree_status_label.setText("当前选中的是单个文件")
+            self.tree_status_label.setText(t("tree_single_file"))
             node = QTreeWidgetItem([f"· {item.name}", "", format_size(item.size_bytes), "1"])
             node.setData(0, ROLE_ENTRY_PATH, item.path)
             node.setData(0, ROLE_ENTRY_IS_DIR, False)
@@ -976,8 +997,8 @@ class MainWindow(QMainWindow):
             self.folder_tree.addTopLevelItem(node)
             return
 
-        self.tree_status_label.setText(f"正在统计「{item.name}」内部占用…")
-        loading_node = QTreeWidgetItem(["正在扫描子目录与文件大小…", "", "", ""])
+        self.tree_status_label.setText(t("tree_scanning", name=item.name))
+        loading_node = QTreeWidgetItem([t("tree_loading"), "", "", ""])
         loading_node.setForeground(0, QColor("#71717A"))
         self.folder_tree.addTopLevelItem(loading_node)
 
@@ -1004,10 +1025,10 @@ class MainWindow(QMainWindow):
                 return
             self.folder_tree.clear()
             if not entries:
-                self.tree_status_label.setText("该目录为空或暂无可读取项")
+                self.tree_status_label.setText(t("tree_empty"))
                 return
             self.tree_status_label.setText(
-                f"共展示前 {len(entries)} 项（合计 {format_size(total_bytes)}）· 双击定位 / 右键清理"
+                t("tree_loaded", count=len(entries), total=format_size(total_bytes))
             )
             for e in entries:
                 self.folder_tree.addTopLevelItem(self._make_tree_node(e))
@@ -1018,7 +1039,7 @@ class MainWindow(QMainWindow):
             except RuntimeError:
                 return  # 父节点已被清空
             if not entries:
-                empty_node = QTreeWidgetItem(["(空目录)", "", "0 B", "0"])
+                empty_node = QTreeWidgetItem([t("tree_empty_node"), "", "0 B", "0"])
                 empty_node.setForeground(0, QColor("#A1A1AA"))
                 parent_item.addChild(empty_node)
                 return
@@ -1050,7 +1071,7 @@ class MainWindow(QMainWindow):
         elif entry.is_dir:
             node.setForeground(0, QColor("#18181B"))
             # 添加占位子节点，使目录左侧出现展开箭头（点击时懒加载）
-            placeholder = QTreeWidgetItem(["正在展开…", "", "", ""])
+            placeholder = QTreeWidgetItem([t("tree_expanding"), "", "", ""])
             placeholder.setForeground(0, QColor("#A1A1AA"))
             node.addChild(placeholder)
         else:
@@ -1107,8 +1128,8 @@ class MainWindow(QMainWindow):
             if sub_item.locked_protected:
                 QMessageBox.warning(
                     self,
-                    "系统保护红线",
-                    f"该路径属于系统核心保护项，禁止删除：\n{path}\n\n原因：{sub_item.reason}",
+                    t("msg_redline_title"),
+                    t("msg_redline_body", path=path, reason=sub_item.reason),
                 )
                 return
             dlg = DeleteConfirmDialog([sub_item], self)
@@ -1123,14 +1144,14 @@ class MainWindow(QMainWindow):
                         if idx >= 0:
                             self.folder_tree.takeTopLevelItem(idx)
                     self.status_label.setText(
-                        f"已将「{sub_item.name}」安全移入 Windows 回收站（释放 {format_size(size_bytes)}）。"
+                        t("status_subitem_trashed", name=sub_item.name, size=format_size(size_bytes))
                     )
                 elif results:
-                    QMessageBox.warning(self, "未能移除", results[0].message)
+                    QMessageBox.warning(self, t("msg_remove_failed"), results[0].message)
 
     def _analyze_tree_subitem(self, target_path: str) -> None:
         """右键对右侧目录树中的某个具体子文件/子目录执行按需 AI 细分分析."""
-        self._set_busy(True, f"正在细分分析：{os.path.basename(target_path) or target_path} ...")
+        self._set_busy(True, t("status_subitem_analyzing", name=os.path.basename(target_path) or target_path))
         self._single_analyze_worker = SingleItemAnalyzeWorker(
             target_path=target_path,
             rules_engine=self.rules_engine,
@@ -1144,7 +1165,7 @@ class MainWindow(QMainWindow):
     def _on_single_item_analyzed(self, item: ScanItem) -> None:
         self._set_busy(
             False,
-            f"细分分析完成：「{item.name}」→ {item.category} · {item.risk_level.label}",
+            t("status_subitem_done", name=item.name, category=item.category, risk=risk_label(item.risk_level)),
         )
         self._render_item_detail(item, subitem_badge=True)
 
@@ -1173,7 +1194,7 @@ class MainWindow(QMainWindow):
                 if 0 <= cur_row < len(self.visible_items):
                     self.table.selectRow(cur_row)
             self._render_item_detail(item, subitem_badge=is_sub)
-            self.status_label.setText(f"已取消「{item.name}」的永久保留锁定。")
+            self.status_label.setText(t("status_unkept", name=item.name))
         else:
             self.memory_store.remember_keep(item.path)
             self.rules_engine.evaluate(item)
@@ -1184,7 +1205,7 @@ class MainWindow(QMainWindow):
                 if 0 <= cur_row < len(self.visible_items):
                     self.table.selectRow(cur_row)
             self._render_item_detail(item, subitem_badge=is_sub)
-            self.status_label.setText(f"已记住将「{item.name}」设为永久保留，后续扫描自动跳过删除。")
+            self.status_label.setText(t("status_kept", name=item.name))
 
     def _open_correction_dialog(self) -> None:
         item = self._active_detail_item
@@ -1194,7 +1215,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != CorrectionDialog.Accepted:
             return
         cat, risk, note = dlg.get_correction()
-        self._set_busy(True, f"正在由规则与本地模型复核对「{item.name}」的纠错是否合理…")
+        self._set_busy(True, t("status_reviewing_fb", name=item.name))
         self._feedback_worker = FeedbackVerifyWorker(
             verifier=self.feedback_verifier,
             item=item,
@@ -1232,10 +1253,10 @@ class MainWindow(QMainWindow):
                     self.table.selectRow(cur_row)
             self._render_item_detail(item, subitem_badge=is_sub)
             self.status_label.setText(result.verdict_reason)
-            QMessageBox.information(self, "纠错已采纳并入库", result.verdict_reason)
+            QMessageBox.information(self, t("msg_fb_ok_title"), result.verdict_reason)
         else:
             self.status_label.setText(result.verdict_reason)
-            QMessageBox.warning(self, "纠错未通过合理性复核", result.verdict_reason)
+            QMessageBox.warning(self, t("msg_fb_reject_title"), result.verdict_reason)
 
     # ---------- 勾选与安全清理 ----------
 
@@ -1274,7 +1295,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != DeleteConfirmDialog.Accepted:
             return
 
-        self._set_busy(True, f"正在将 {len(selected)} 个项目安全移入 Windows 回收站...")
+        self._set_busy(True, t("status_cleaning", count=len(selected)))
         self._clean_worker = CleanWorker(self.cleaner, selected)
         self._clean_worker.finished_results.connect(self._on_clean_finished)
         self._clean_worker.start()
@@ -1293,12 +1314,12 @@ class MainWindow(QMainWindow):
         self.checked_paths -= succeeded_paths
         self._populate_table()
 
-        summary_msg = f"清理完成：成功移入回收站 {len(ok_items)} 项，释放约 {format_size(freed)}。"
+        summary_msg = t("msg_clean_result_ok", ok=len(ok_items), size=format_size(freed))
         if fail_items:
             details = "\n".join(f"• {r.path}: {r.message}" for r in fail_items[:8])
-            summary_msg += f"\n\n有 {len(fail_items)} 项未能移除：\n{details}"
-        QMessageBox.information(self, "清理结果", summary_msg)
-        self.status_label.setText(f"清理完成，释放约 {format_size(freed)}（已记录至 data/clean_audit.jsonl）。")
+            summary_msg += t("msg_clean_result_fail", fail=len(fail_items), details=details)
+        QMessageBox.information(self, t("msg_clean_result_title"), summary_msg)
+        self.status_label.setText(t("status_cleaned", size=format_size(freed)))
 
     def closeEvent(self, event) -> None:
         """关闭窗口时自动停止内置 LLM 子进程与后台扫描线程，彻底释放显卡显存."""

@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
+from app.i18n import get_language
 from app.models import ScanItem, ScanSummary
 from app.privileges import is_admin
 from app.rules import RulesEngine, normalize_win_path
@@ -201,7 +202,12 @@ def scan_disk(
     min_bytes = max(1, min_size_mb) * 1024 * 1024
 
     if progress_cb:
-        progress_cb(f"正在构建目录索引: {root_path}", 0, 0)
+        msg = (
+            f"正在构建目录索引: {root_path}"
+            if get_language() == "zh"
+            else f"Indexing directories: {root_path}"
+        )
+        progress_cb(msg, 0, 0)
 
     candidates, denied_paths = _collect_candidate_targets(
         root_path, max_depth=3, cancel_check=cancel_check
@@ -283,7 +289,12 @@ def scan_disk(
             completed += 1
             target_p = futures[future]
             if progress_cb and (completed % 5 == 0 or completed == total_candidates):
-                progress_cb(f"正在扫描 ({completed}/{total_candidates}): {target_p}", completed, total_candidates)
+                msg = (
+                    f"正在扫描 ({completed}/{total_candidates}): {target_p}"
+                    if get_language() == "zh"
+                    else f"Scanning ({completed}/{total_candidates}): {target_p}"
+                )
+                progress_cb(msg, completed, total_candidates)
             try:
                 item, sz, fc, sub_denied = future.result()
                 total_bytes += sz

@@ -205,7 +205,7 @@ class TestSmartDiskCore(unittest.TestCase):
                 exe_samples=["JianyingPro.exe", "uninst.exe"],
             )
             analyzer._apply_llm_result(app_item, bad_llm_out)
-            self.assertEqual(app_item.category, "软件安装程序")
+            self.assertEqual(app_item.category, "Installed Program")
             self.assertEqual(app_item.risk_level, RiskLevel.CAUTION)
 
             # 2) 非 Program Files 下的多 DLL 目录（如 D:\dafeiyu, dll=20, exe=0）
@@ -218,7 +218,7 @@ class TestSmartDiskCore(unittest.TestCase):
                 dll_count=20,
             )
             analyzer._apply_llm_result(dll_dir, bad_llm_out)
-            self.assertEqual(dll_dir.category, "软件安装程序")
+            self.assertEqual(dll_dir.category, "Installed Program")
             self.assertEqual(dll_dir.risk_level, RiskLevel.CAUTION)
 
             # 3) 单文件 .exe（如 antigravity-x64.exe）绝不允许标为缓存或 recommended

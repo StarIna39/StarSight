@@ -166,8 +166,15 @@ class LocalLLMEngine:
         ]
 
         if status_cb:
+            from app.i18n import get_language
+
             model_name = Path(self.config.model_path).name
-            status_cb(f"正在加载本地模型到显卡显存: {model_name} ...")
+            msg = (
+                f"正在加载本地模型到显卡显存: {model_name} ..."
+                if get_language() == "zh"
+                else f"Loading local model into GPU VRAM: {model_name} ..."
+            )
+            status_cb(msg)
 
         creationflags = 0
         if os.name == "nt":

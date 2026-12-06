@@ -283,29 +283,45 @@ class LocalLLMAnalyzer:
             risk = RiskLevel.CAUTION
 
         conf = min(0.85, max(0.0, float(r.get("confidence", 0.5))))
-        category = str(r.get("category", "未分类"))[:30]
+        is_zh = get_language() == "zh"
+        category = str(r.get("category", "未分类" if is_zh else "Unclassified"))[:30]
         reason = str(r.get("reason", ""))
-        action = str(r.get("suggested_action", "请人工确认"))
+        action = str(r.get("suggested_action", "请人工确认" if is_zh else "Please review manually."))
 
         # 3. 软件程序本体 & 可执行单文件防误判护栏（含任意盘符 >=5 DLL 与单文件 .exe/.dll）
         if is_likely_program_directory(item):
             risk = RiskLevel.CAUTION
-            if any(k in category for k in CACHE_LIKE_CATEGORIES) or not category:
-                category = "软件安装程序" if item.is_dir else "可执行程序/组件"
-            if not reason or "缓存" in reason:
+            if any(k in category.lower() for k in CACHE_LIKE_CATEGORIES + ("cache", "temp")) or not category:
+                if item.is_dir:
+                    category = "软件安装程序" if is_zh else "Installed Program"
+                else:
+                    category = "可执行程序/组件" if is_zh else "Executable / Binary"
+            if not reason or "缓存" in reason or "cache" in reason.lower():
                 if not item.is_dir:
-                    reason = f"这是一个可执行程序或系统组件文件（{item.name}），不是缓存文件。"
+                    reason = (
+                        f"这是一个可执行程序或系统组件文件（{item.name}），不是缓存文件。"
+                        if is_zh
+                        else f"Executable or binary component ({item.name}), not a cache file."
+                    )
                 else:
                     hint_parts = []
                     if item.exe_count > 0:
-                        hint_parts.append(f"{item.exe_count} 个 .exe")
+                        hint_parts.append(f"{item.exe_count} .exe")
                     if item.dll_count >= 5:
-                        hint_parts.append(f"{item.dll_count} 个 .dll")
-                    hint = f"（含 {'、'.join(hint_parts)}）" if hint_parts else ""
-                    reason = f"该目录为已安装的软件程序本体{hint}，直接删除会导致对应软件无法运行或卸载异常。"
-            action = "请保留或通过 Windows「设置 → 应用」规范卸载，切勿当作缓存直接删除。"
+                        hint_parts.append(f"{item.dll_count} .dll")
+                    hint = f" ({', '.join(hint_parts)})" if hint_parts else ""
+                    reason = (
+                        f"该目录为已安装的软件程序本体{hint}，直接删除会导致对应软件无法运行或卸载异常。"
+                        if is_zh
+                        else f"Installed software binary directory{hint}. Deleting it directly may break the app."
+                    )
+            action = (
+                "请保留或通过 Windows「设置 → 应用」规范卸载，切勿当作缓存直接删除。"
+                if is_zh
+                else "Keep, or uninstall properly via Windows Settings → Apps. Do not delete as cache."
+            )
 
-        # 4. 非明确缓存路径封顶为 caution：避免 3B 模型对自定义目录/工作区/模型目录乱标 recommended
+        # 4. 非明确缓存路径封顶为 caution：避免小模型对自定义目录/工作区/模型目录乱标 recommended
         path_lower = item.path.lower()
         if risk == RiskLevel.RECOMMENDED:
             has_clean_signal = _has_explicit_cleanable_signal(item)
@@ -313,13 +329,17 @@ class LocalLLMAnalyzer:
             is_personal_cat = any(k in category for k in PERSONAL_CATEGORY_KEYWORDS)
             if (not has_clean_signal) or is_personal_path or is_personal_cat:
                 risk = RiskLevel.CAUTION
-                if any(k in category for k in CACHE_LIKE_CATEGORIES):
-                    category = "自定义/未知目录"
+                if any(k in category.lower() for k in CACHE_LIKE_CATEGORIES + ("cache", "temp")):
+                    category = "自定义/未知目录" if is_zh else "Custom / Unknown Folder"
 
         # 5. 清理“已经在 D 盘却建议迁到 D 盘”的荒谬复读建议
         action_lower = action.lower()
-        if (not path_lower.startswith("c:\\")) and ("d 盘" in action_lower or "d盘" in action_lower):
-            action = "该目录已位于非系统盘，请打开目录内容透视确认用途后再决定保留或清理。"
+        if (not path_lower.startswith("c:\\")) and ("d 盘" in action_lower or "d盘" in action_lower or "d drive" in action_lower):
+            action = (
+                "该目录已位于非系统盘，请打开目录内容透视确认用途后再决定保留或清理。"
+                if is_zh
+                else "Already on a non-system drive. Inspect its contents in the hierarchy tree before deciding."
+            )
 
         item.category = category
         item.risk_level = risk
@@ -386,11 +406,12 @@ class LocalLLMAnalyzer:
                     break
                 batch = to_query[start : start + self.batch_size]
                 if progress_cb:
-                    progress_cb(
-                        f"本地 AI 正在分析第 {start + 1}~{start + len(batch)} / {len(to_query)} 项...",
-                        start,
-                        len(to_query),
+                    msg = (
+                        f"本地 AI 正在分析第 {start + 1}~{start + len(batch)} / {len(to_query)} 项..."
+                        if get_language() == "zh"
+                        else f"Local AI analyzing items {start + 1}–{start + len(batch)} / {len(to_query)}..."
                     )
+                    progress_cb(msg, start, len(to_query))
 
                 payload_list = [
                     _item_to_prompt_payload(i, item) for i, item in enumerate(batch)
@@ -469,9 +490,10 @@ class LocalLLMAnalyzer:
             self.cache.save()
 
         if progress_cb:
-            progress_cb(
-                f"本地 AI 分析完成，共智能评估 {analyzed_count} 项。",
-                len(to_query),
-                len(to_query),
+            msg = (
+                f"本地 AI 分析完成，共智能评估 {analyzed_count} 项。"
+                if get_language() == "zh"
+                else f"Local AI analysis complete ({analyzed_count} items evaluated)."
             )
+            progress_cb(msg, len(to_query), len(to_query))
         return analyzed_count
