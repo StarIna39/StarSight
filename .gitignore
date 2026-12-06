@@ -1,0 +1,12 @@
+.venv/
+.venv_train/
+__pycache__/
+*.pyc
+data/
+models/*.gguf
+runtime/
+training/output/
+training/llama.cpp/
+build/
+dist/
+*.spec

@@ -1,0 +1,11 @@
+# 建议在独立训练虚拟环境（Python 3.11/3.12 + CUDA 12.8 PyTorch）中安装：
+# pip install --pre torch --index-url https://download.pytorch.org/whl/cu128
+transformers>=4.46.0
+peft>=0.13.0
+bitsandbytes>=0.44.1
+accelerate>=1.0.0
+datasets>=3.0.0
+trl>=0.12.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0
+gguf>=0.10.0
