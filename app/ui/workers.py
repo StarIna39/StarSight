@@ -247,16 +247,17 @@ class SingleItemAnalyzeWorker(QThread):
 
 
 class ModelDownloadWorker(QThread):
-    """内置轻量模型一键下载线程（面向 GitHub 轻量安装包用户，自动尝试高速镜像）."""
+    """内置轻量模型一键下载线程：优先下载 StarSight 专属微调 1.5B，自动回退通用源."""
     progress = Signal(int, float, float)  # (pct, done_mb, total_mb)
     finished_path = Signal(str)
     failed = Signal(str)
 
-    DEFAULT_FILENAME = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    DEFAULT_FILENAME = "starsight-qwen1.5b-q4_k_m.gguf"
     URLS = [
-        f"https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{DEFAULT_FILENAME}",
-        f"https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{DEFAULT_FILENAME}",
-        f"https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/{DEFAULT_FILENAME}",
+        "https://github.com/StarIna39/StarSight/releases/download/v0.1.0/starsight-qwen1.5b-q4_k_m.gguf",
+        "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        "https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        "https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf",
     ]
 
     def __init__(self, models_dir: Path):

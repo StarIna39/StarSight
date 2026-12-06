@@ -12,8 +12,8 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 MERGED_DIR = BASE_DIR / "training" / "output" / "merged_qwen1.5b"
-FP16_GGUF = BASE_DIR / "training" / "output" / "smartdisk-qwen1.5b-f16.gguf"
-FINAL_GGUF = BASE_DIR / "models" / "smartdisk-qwen1.5b-q4_k_m.gguf"
+FP16_GGUF = BASE_DIR / "training" / "output" / "starsight-qwen1.5b-f16.gguf"
+FINAL_GGUF = BASE_DIR / "models" / "starsight-qwen1.5b-q4_k_m.gguf"
 QUANTIZE_EXE = BASE_DIR / "runtime" / "llama" / "llama-quantize.exe"
 CONFIG_FILE = BASE_DIR / "data" / "llm_config.json"
 

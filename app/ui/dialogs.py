@@ -131,7 +131,7 @@ class LLMEngineDialog(QDialog):
 
         model_row = QHBoxLayout()
         self.model_edit = QLineEdit(self.engine.config.model_path)
-        self.model_edit.setPlaceholderText(str(self.engine.models_dir / "smartdisk-qwen1.5b-q4_k_m.gguf"))
+        self.model_edit.setPlaceholderText(str(self.engine.models_dir / "starsight-qwen1.5b-q4_k_m.gguf"))
         model_btn = QPushButton(t("dlg_browse"))
         model_btn.clicked.connect(self._browse_model)
         model_row.addWidget(self.model_edit)
